@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls ~/.claude-mem/ 2>/dev/null; ls ~/.claude-mem/logs/ 2>/dev/null | tail -20)",
+      "Bash(cd /Users/terry/work/claude-mem && ls && echo \"---HOOKS JSON in repo---\" && find . -path ./node_modules -prune -o -name \"hooks*.json\" -print -o -name \"*.hooks.json\" -print 2>/dev/null | head -20)"
+    ]
+  }
+}
