@@ -452,3 +452,149 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     }));
   });
 });
+
+describe('SearchManager semanticOnly mode (semantic injection)', () => {
+  it('aborts with an error when the Chroma query fails — no FTS5 fallback', async () => {
+    const searchObservations = mock(() => []);
+    const searchSessions = mock(() => []);
+    const searchUserPrompts = mock(() => []);
+    const queryChroma = mock(() => Promise.reject(new Error("Error executing tool chroma_create_collection: 'dashscope'")));
+
+    const manager = new SearchManager(
+      {
+        searchObservations,
+        searchSessions,
+        searchUserPrompts,
+      } as any,
+      {
+        getObservationsByIds: mock(() => []),
+        getSessionSummariesByIds: mock(() => []),
+        getUserPromptsByIds: mock(() => []),
+      } as any,
+      { queryChroma } as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(manager.search({
+      query: 'semantic injection query that is long enough',
+      type: 'observations',
+      format: 'json',
+      semanticOnly: true,
+    })).rejects.toThrow('dashscope');
+
+    expect(searchObservations).not.toHaveBeenCalled();
+    expect(searchSessions).not.toHaveBeenCalled();
+    expect(searchUserPrompts).not.toHaveBeenCalled();
+  });
+
+  it('aborts with an error when Chroma is not initialized — no FTS5 fallback', async () => {
+    const searchObservations = mock(() => []);
+    const searchSessions = mock(() => []);
+    const searchUserPrompts = mock(() => []);
+
+    const manager = new SearchManager(
+      {
+        searchObservations,
+        searchSessions,
+        searchUserPrompts,
+      } as any,
+      {} as any,
+      null,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(manager.search({
+      query: 'semantic injection query that is long enough',
+      type: 'observations',
+      format: 'json',
+      semanticOnly: true,
+    })).rejects.toThrow('ChromaDB not initialized');
+
+    expect(searchObservations).not.toHaveBeenCalled();
+    expect(searchSessions).not.toHaveBeenCalled();
+    expect(searchUserPrompts).not.toHaveBeenCalled();
+  });
+
+  it('skips the platform-scoped zero-match FTS5 fallback and returns empty', async () => {
+    const searchObservations = mock(() => []);
+    const searchSessions = mock(() => []);
+    const searchUserPrompts = mock(() => []);
+    const queryChroma = mock(() => Promise.resolve({
+      ids: [],
+      distances: [],
+      metadatas: [],
+    }));
+
+    const manager = new SearchManager(
+      {
+        searchObservations,
+        searchSessions,
+        searchUserPrompts,
+      } as any,
+      {
+        getObservationsByIds: mock(() => []),
+        getSessionSummariesByIds: mock(() => []),
+        getUserPromptsByIds: mock(() => []),
+      } as any,
+      { queryChroma } as any,
+      {} as any,
+      {} as any,
+    );
+
+    const result = await manager.search({
+      query: 'semantic injection query that is long enough',
+      type: 'observations',
+      project: 'search-project',
+      platformSource: 'cursor',
+      format: 'json',
+      semanticOnly: true,
+    });
+
+    expect(searchObservations).not.toHaveBeenCalled();
+    expect(searchSessions).not.toHaveBeenCalled();
+    expect(searchUserPrompts).not.toHaveBeenCalled();
+    expect(result).toEqual(expect.objectContaining({
+      observations: [],
+      sessions: [],
+      prompts: [],
+      totalResults: 0,
+    }));
+  });
+
+  it('still falls back to FTS5 when semanticOnly is not set', async () => {
+    const searchObservations = mock(() => []);
+    const queryChroma = mock(() => Promise.reject(new Error('chroma boom')));
+
+    const manager = new SearchManager(
+      {
+        searchObservations,
+        searchSessions: mock(() => []),
+        searchUserPrompts: mock(() => []),
+      } as any,
+      {
+        getObservationsByIds: mock(() => []),
+        getSessionSummariesByIds: mock(() => []),
+        getUserPromptsByIds: mock(() => []),
+      } as any,
+      { queryChroma } as any,
+      {} as any,
+      {} as any,
+    );
+    const telemetry = {};
+
+    const result = await manager.search({
+      query: 'regular search query',
+      type: 'observations',
+      format: 'json',
+    }, telemetry);
+
+    expect(searchObservations).toHaveBeenCalledWith('regular search query', expect.anything());
+    expect(result).toEqual(expect.objectContaining({ totalResults: 0 }));
+    expect(telemetry).toEqual(expect.objectContaining({
+      search_strategy: 'fts',
+      fallback_reason: 'chroma_error',
+    }));
+  });
+});

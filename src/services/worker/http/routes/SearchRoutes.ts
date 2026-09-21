@@ -411,17 +411,21 @@ export class SearchRoutes extends BaseRouteHandler {
         // This route records its own 'semantic_inject' recall below — only the
         // top-N slice that is actually injected into the prompt counts.
         recallSource: false,
+        // Injection must contain true semantic matches: on Chroma failure,
+        // abort with an error instead of injecting FTS5 keyword results.
+        semanticOnly: true,
         ...(platformSource ? { platformSource } : {}),
       });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
-      logger.error('HTTP', 'Semantic context query failed', { query, project, platformSource }, normalizedError);
+      logger.error('HTTP', 'Semantic injection skipped: semantic search failed (no FTS5 fallback)', { query, project, platformSource }, normalizedError);
       res.json({ context: '', count: 0 });
       return;
     }
 
     const observations = result?.observations || [];
     if (!observations.length) {
+      logger.debug('HTTP', 'Semantic injection: no semantic matches, nothing injected', { project, platformSource });
       res.json({ context: '', count: 0 });
       return;
     }

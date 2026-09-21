@@ -382,6 +382,7 @@ export class SearchManager {
       searchObservations: boolean;
       searchSessions: boolean;
       searchPrompts: boolean;
+      semanticOnly?: boolean;
     }
   ): Promise<{
     observations: ObservationSearchResult[];
@@ -389,7 +390,7 @@ export class SearchManager {
     prompts: UserPromptSearchResult[];
     platformScopedChromaZeroFallback: boolean;
   }> {
-    const { obs_type, concepts, files, searchObservations, searchSessions, searchPrompts } = scope;
+    const { obs_type, concepts, files, searchObservations, searchSessions, searchPrompts, semanticOnly } = scope;
     let observations: ObservationSearchResult[] = [];
     let sessions: SessionSummarySearchResult[] = [];
     let prompts: UserPromptSearchResult[] = [];
@@ -465,7 +466,7 @@ export class SearchManager {
         });
       }
     } else {
-      if (options.platformSource) {
+      if (options.platformSource && !semanticOnly) {
         logger.debug('SEARCH', 'Platform-scoped ChromaDB search found no matches; falling back to scoped FTS5 search', {});
         platformScopedChromaZeroFallback = true;
 
@@ -479,7 +480,9 @@ export class SearchManager {
           prompts = this.sessionSearch.searchUserPrompts(query, options);
         }
       } else {
-        logger.debug('SEARCH', 'ChromaDB found no matches (final result, no FTS5 fallback)', {});
+        logger.debug('SEARCH', semanticOnly
+          ? 'ChromaDB found no matches (semantic-only: no FTS5 fallback)'
+          : 'ChromaDB found no matches (final result, no FTS5 fallback)', {});
       }
     }
 
@@ -491,7 +494,10 @@ export class SearchManager {
     // recallSource: RecallSource overrides the recorded surface; `false` lets
     // the caller record its own source (e.g. semantic injection recording the
     // top-N slice it actually injects). Kept out of `options` on purpose.
-    const { query, type, obs_type, concepts, files, format, recallSource, ...options } = normalized;
+    // semanticOnly: caller requires true vector matches (semantic injection).
+    // Chroma failure/unavailability aborts with an ERROR instead of degrading
+    // to FTS5 keyword results that would masquerade as semantic matches.
+    const { query, type, obs_type, concepts, files, format, recallSource, semanticOnly, ...options } = normalized;
     let observations: ObservationSearchResult[] = [];
     let sessions: SessionSummarySearchResult[] = [];
     let prompts: UserPromptSearchResult[] = [];
@@ -560,7 +566,7 @@ export class SearchManager {
           : { $and: whereFilters };
 
       try {
-        const chromaOutcome = await this.performChromaSemanticSearch(query, whereFilter, options, { obs_type: effectiveObsType, concepts, files, searchObservations, searchSessions, searchPrompts });
+        const chromaOutcome = await this.performChromaSemanticSearch(query, whereFilter, options, { obs_type: effectiveObsType, concepts, files, searchObservations, searchSessions, searchPrompts, semanticOnly: semanticOnly === true });
         chromaSucceeded = true;
         ({ observations, sessions, prompts, platformScopedChromaZeroFallback } = chromaOutcome);
       } catch (chromaError) {
@@ -569,6 +575,10 @@ export class SearchManager {
           message: errorObject.message,
           isConnectionError: chromaError instanceof ChromaUnavailableError,
         };
+        if (semanticOnly === true) {
+          logger.error('SEARCH', 'ChromaDB semantic search failed — semantic-only search aborted, NOT falling back to FTS5 keyword search', {}, errorObject);
+          throw errorObject;
+        }
         logger.warn('SEARCH', 'ChromaDB semantic search failed, falling back to FTS5 keyword search', {}, errorObject);
         chromaFailed = true;
 
@@ -585,6 +595,10 @@ export class SearchManager {
     }
     // PATH 3: FTS5 KEYWORD SEARCH (Chroma not initialized)
     else if (query) {
+      if (semanticOnly === true) {
+        logger.error('SEARCH', 'ChromaDB not initialized — semantic-only search aborted, NOT falling back to FTS5 keyword search', {});
+        throw new Error('ChromaDB not initialized — semantic search unavailable');
+      }
       logger.debug('SEARCH', 'ChromaDB not initialized — falling back to FTS5 keyword search', {});
       try {
         if (searchObservations) {

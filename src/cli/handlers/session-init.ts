@@ -153,9 +153,14 @@ export const sessionInitHandler: EventHandler = {
         'POST',
         { q: prompt, project, limit, platformSource },
       );
-      if (!dependencies.isWorkerFallback(semanticResult) && semanticResult?.context) {
+      if (dependencies.isWorkerFallback(semanticResult)) {
+        const reason = 'reason' in semanticResult ? semanticResult.reason : 'worker_unreachable';
+        logger.warn('HOOK', `Semantic injection skipped: worker fallback (${reason})`, { sessionId: sessionDbId });
+      } else if (semanticResult?.context) {
         logger.debug('HOOK', `Semantic injection: ${semanticResult.count} observations for prompt`, { sessionId: sessionDbId, count: semanticResult.count });
         additionalContext = semanticResult.context;
+      } else {
+        logger.debug('HOOK', 'Semantic injection: no semantic matches, nothing injected', { sessionId: sessionDbId });
       }
     }
 

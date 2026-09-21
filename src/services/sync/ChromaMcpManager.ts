@@ -8,7 +8,7 @@ import os from 'os';
 import fs from 'fs';
 import { logger } from '../../utils/logger.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
-import { USER_SETTINGS_PATH, paths } from '../../shared/paths.js';
+import { USER_SETTINGS_PATH, DATA_DIR, paths } from '../../shared/paths.js';
 import { getUvxBinDirs } from '../../shared/uvx-bin-dirs.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
@@ -33,6 +33,101 @@ const DEFAULT_MAX_PENDING_MUTATIONS = 5_000;
 const CHROMA_MUTATION_TOOL_PATTERN = /^chroma_(?:add|create|delete|modify|update|upsert)_/;
 
 const CHROMA_MCP_PINNED_VERSION = '0.2.6';
+
+// DashScope embedding support for the upstream chroma-mcp package. ChromaSync
+// creates collections with embedding_function_name 'dashscope' when a DashScope
+// API key is configured; upstream chroma-mcp does not know that name and dies
+// with KeyError 'dashscope' on every chroma_create_collection (the 2026-09-07
+// and 2026-09-11 semantic-search outage: 154 failures). These files are written
+// to <DATA_DIR>/python_patches and put on PYTHONPATH at chroma-mcp spawn;
+// sitecustomize.py installs a post-import hook that registers a
+// DashScopeEmbeddingFunction into chroma_mcp.server's known embedding
+// functions. getSpawnEnv() rewrites them whenever they are missing or drift,
+// so the fix self-heals on fresh installs instead of living only on one
+// machine's disk.
+const DASHSCOPE_SITECUSTOMIZE_PY = `"""
+Auto-patch chroma_mcp.server with DashScope embedding support.
+This file is auto-loaded via PYTHONPATH when Python starts.
+It installs a post-import hook that patches chroma_mcp.server
+as soon as it's imported, regardless of which uv cache dir is used.
+
+Uses the find_spec protocol (the legacy find_module/load_module API was
+removed in Python 3.12, and chroma-mcp runs on Python 3.13).
+"""
+import sys
+import importlib.abc
+
+
+def _patch(mod):
+    if hasattr(mod, 'DashScopeEmbeddingFunction'):
+        return  # Already patched
+    import os
+    from chromadb.utils.embedding_functions import OpenAIEmbeddingFunction
+
+    class DashScopeEmbeddingFunction(OpenAIEmbeddingFunction):
+        def __init__(self):
+            api_key = os.environ.get('DASHSCOPE_EMBEDDING_API_KEY', '')
+            model_name = os.environ.get('DASHSCOPE_EMBEDDING_MODEL', 'text-embedding-v4')
+            api_base = os.environ.get('DASHSCOPE_EMBEDDING_BASE_URL', 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+            dims_str = os.environ.get('DASHSCOPE_EMBEDDING_DIMENSIONS', '1024')
+            dimensions = int(dims_str) if dims_str else None
+            super().__init__(
+                api_key=api_key,
+                model_name=model_name,
+                api_base=api_base,
+                dimensions=dimensions,
+                api_key_env_var='DASHSCOPE_EMBEDDING_API_KEY',
+            )
+
+    setattr(mod, 'DashScopeEmbeddingFunction', DashScopeEmbeddingFunction)
+    if hasattr(mod, 'mcp_known_embedding_functions'):
+        ef = mod.mcp_known_embedding_functions
+        if 'dashscope' not in ef:
+            ef['dashscope'] = DashScopeEmbeddingFunction
+
+
+class _ChromaMcpPatcher(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname != 'chroma_mcp.server':
+            return None
+        # Temporarily remove ourselves to avoid infinite recursion
+        saved = sys.meta_path[:]
+        sys.meta_path[:] = [f for f in sys.meta_path if not isinstance(f, _ChromaMcpPatcher)]
+        try:
+            spec = importlib.util.find_spec(fullname)
+        except (ImportError, AttributeError, ValueError):
+            spec = None
+        finally:
+            sys.meta_path[:] = saved
+        if spec is None or spec.loader is None:
+            return spec
+        orig_exec_module = spec.loader.exec_module
+
+        def exec_module(module):
+            orig_exec_module(module)
+            try:
+                _patch(module)
+            except Exception as e:  # noqa: BLE001 - never break server import
+                print(f'[claude-mem usercustomize] dashscope patch failed: {e}', file=sys.stderr)
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+import importlib.util  # noqa: E402  (used in find_spec above)
+
+sys.meta_path.insert(0, _ChromaMcpPatcher())
+`;
+
+const DASHSCOPE_USERCUSTOMIZE_PY = `"""Delegate to sitecustomize.py — user site is disabled inside uv venvs
+(site.ENABLE_USER_SITE=False), so usercustomize is never auto-loaded there;
+sitecustomize is loaded unconditionally. Kept for environments where
+user-site is enabled. Idempotent either way."""
+try:
+    import sitecustomize  # noqa: F401
+except ImportError:
+    pass
+`;
 
 // Override transitive dep resolutions for chroma-mcp 0.2.6 (issue #2371).
 //
@@ -1387,12 +1482,44 @@ export class ChromaMcpManager {
     return baseEnv;
   }
 
+  /**
+   * (Re)write the DashScope embedding patch files so the PYTHONPATH injection
+   * in getSpawnEnv always has something to load. Idempotent: identical files
+   * are left untouched; missing or drifted files are rewritten via atomic
+   * rename. Never throws — a write failure is logged as ERROR because the
+   * spawn that follows will hit KeyError 'dashscope' without these files.
+   */
+  static ensureDashScopePatchFiles(patchDir: string): void {
+    const files: Array<[string, string]> = [
+      ['sitecustomize.py', DASHSCOPE_SITECUSTOMIZE_PY],
+      ['usercustomize.py', DASHSCOPE_USERCUSTOMIZE_PY],
+    ];
+    try {
+      fs.mkdirSync(patchDir, { recursive: true });
+      for (const [name, contents] of files) {
+        const dest = path.join(patchDir, name);
+        try {
+          if (fs.readFileSync(dest, 'utf-8') === contents) continue;
+        } catch {
+          // missing or unreadable — rewritten below
+        }
+        const tmp = `${dest}.tmp`;
+        fs.writeFileSync(tmp, contents, 'utf-8');
+        fs.renameSync(tmp, dest);
+        logger.info('CHROMA_MCP', 'Wrote DashScope embedding patch file', { file: dest });
+      }
+    } catch (error) {
+      logger.error('CHROMA_MCP', "Failed to write DashScope embedding patch files — chroma-mcp semantic search will fail with KeyError 'dashscope'", { patchDir }, error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
   private getSpawnEnv(preflightEnv?: Record<string, string>): Record<string, string> {
     const baseEnv = preflightEnv ? { ...preflightEnv } : ChromaMcpManager.getUvxPreflightEnv();
 
     // Inject DashScope embedding configuration so the patched chroma-mcp
     // 'dashscope' embedding function can read them at collection-create time.
-    // See _make_dashscope_embedding_function in chroma_mcp/server.py.
+    // The patch itself is sitecustomize.py under python_patches/ (written by
+    // ensureDashScopePatchFiles, loaded via PYTHONPATH below).
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     const dashscopeKey = settings.CLAUDE_MEM_DASHSCOPE_EMBEDDING_API_KEY;
     if (dashscopeKey) {
@@ -1400,11 +1527,12 @@ export class ChromaMcpManager {
       baseEnv['DASHSCOPE_EMBEDDING_MODEL'] = settings.CLAUDE_MEM_DASHSCOPE_EMBEDDING_MODEL || 'qwen3.7-text-embedding';
       baseEnv['DASHSCOPE_EMBEDDING_BASE_URL'] = settings.CLAUDE_MEM_DASHSCOPE_EMBEDDING_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1';
       baseEnv['DASHSCOPE_EMBEDDING_DIMENSIONS'] = settings.CLAUDE_MEM_DASHSCOPE_EMBEDDING_DIMENSIONS || '1024';
-      // PYTHONPATH ensures usercustomize.py auto-patches chroma_mcp.server
+      // PYTHONPATH ensures sitecustomize.py auto-patches chroma_mcp.server
       // with DashScope embedding support regardless of uv cache directory.
-      const patchDir = `${process.env.HOME}/.claude-mem/python_patches`;
+      const patchDir = path.join(DATA_DIR, 'python_patches');
+      ChromaMcpManager.ensureDashScopePatchFiles(patchDir);
       const existingPypath = baseEnv['PYTHONPATH'] || '';
-      baseEnv['PYTHONPATH'] = existingPypath ? `${patchDir}:${existingPypath}` : patchDir;
+      baseEnv['PYTHONPATH'] = existingPypath ? `${patchDir}${path.delimiter}${existingPypath}` : patchDir;
       logger.info('CHROMA_MCP', 'DashScope embedding env injected for chroma-mcp subprocess', {
         model: baseEnv['DASHSCOPE_EMBEDDING_MODEL'],
         dimensions: baseEnv['DASHSCOPE_EMBEDDING_DIMENSIONS']
