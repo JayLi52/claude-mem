@@ -11,6 +11,7 @@ import { SessionSearch } from '../../../sqlite/SessionSearch.js';
 import { logger } from '../../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { buildProjectWhereFilter, projectReadKeysFor } from '../project-where-filter.js';
+import { rerankByImportance } from '../../decision/importance-ranking.js';
 
 export class HybridSearchStrategy {
   constructor(
@@ -78,7 +79,7 @@ export class HybridSearchStrategy {
       }
 
       const dateOrder = options.orderBy === 'date_asc' || options.orderBy === 'date_desc' ? options.orderBy : undefined;
-      const observations = this.sessionStore.getObservationsByIds(rankedIds, {
+      let observations = this.sessionStore.getObservationsByIds(rankedIds, {
         orderBy: dateOrder ?? 'relevance',
         limit: options.limit,
         ...(options.readKeys.length > 0 ? { projects: options.readKeys } : {}),
@@ -86,7 +87,10 @@ export class HybridSearchStrategy {
       });
       if (!dateOrder) {
         const rankById = new Map(rankedIds.map((id, index) => [id, index]));
-        observations.sort((a, b) => (rankById.get(a.id) ?? -1) - (rankById.get(b.id) ?? -1));
+        observations = rerankByImportance(
+          observations,
+          obs => 1 / (1 + 0.1 * (rankById.get(obs.id) ?? rankedIds.length)),
+        );
       }
 
       return { observations, sessions, usedChroma: true };

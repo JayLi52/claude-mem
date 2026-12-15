@@ -29,6 +29,7 @@ import { OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON } from '../session/abort-reason.j
 import { clearRejectedOutput, recordRejectedOutput } from '../session/OutputRecovery.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
+import { scheduleImportanceScoring } from '../decision/importance-scoring.js';
 import type { ActiveSession, PendingMessage } from '../../worker-types.js';
 import type { DatabaseManager } from '../DatabaseManager.js';
 import type { SessionManager } from '../SessionManager.js';
@@ -1156,6 +1157,7 @@ export async function processAgentResponse(
     sessionId: session.sessionDbId,
     memorySessionId: registeredMemorySessionId
   });
+  scheduleImportanceScoring(sessionStore, result.observationIds, labeledObservations);
   if (attachmentLinkage) {
     // Reason codes and counts only, never label text from model output.
     const rejectionCounts: Record<string, number> = {};

@@ -21,6 +21,8 @@ export interface ObservationRow {
   recall_count?: number;
   last_recalled_at_epoch?: number | null;
   last_recall_source?: RecallSource | null;
+  // Decision-model importance (v77), 1-5 scale; NULL until scored.
+  importance_score?: number | null;
 }
 
 /** Where an observation was surfaced to an agent. Strongest signal first:

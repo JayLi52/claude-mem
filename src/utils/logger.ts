@@ -31,6 +31,7 @@ export type Component =
   | 'CURSOR'
   | 'DB'
   | 'DEDUP'
+  | 'DECISION'
   | 'ENV'
   | 'FOLDER_INDEX'
   | 'GIT'

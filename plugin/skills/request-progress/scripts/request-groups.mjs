@@ -1261,6 +1261,20 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_DASHSCOPE_EMBEDDING_MODEL: "qwen3.7-text-embedding",
         CLAUDE_MEM_DASHSCOPE_EMBEDDING_BASE_URL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
         CLAUDE_MEM_DASHSCOPE_EMBEDDING_DIMENSIONS: "1024",
+        // Decision-model judgments are opt-in per feature; without an API key every
+        // call site fails open and behaves exactly as before.
+        CLAUDE_MEM_DECISION_MODEL_ENABLED: "false",
+        CLAUDE_MEM_DECISION_MODEL_API_KEY: "",
+        CLAUDE_MEM_DECISION_MODEL_BASE_URL: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        CLAUDE_MEM_DECISION_MODEL_MODEL: "decision-model",
+        CLAUDE_MEM_DECISION_PREFILTER_ENABLED: "false",
+        CLAUDE_MEM_DECISION_IMPORTANCE_ENABLED: "false",
+        CLAUDE_MEM_DECISION_RECALL_GATE_ENABLED: "false",
+        CLAUDE_MEM_DECISION_PREFILTER_THRESHOLD: "0.3",
+        CLAUDE_MEM_DECISION_RECALL_THRESHOLD: "0.35",
+        CLAUDE_MEM_DECISION_PREFILTER_TIMEOUT_MS: "800",
+        CLAUDE_MEM_DECISION_RECALL_TIMEOUT_MS: "1200",
+        CLAUDE_MEM_DECISION_IMPORTANCE_TIMEOUT_MS: "8000",
         // Embedding function used when creating the Chroma collection. 'default' is
         // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
         // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
@@ -4567,7 +4581,8 @@ var init_EnvManager = __esm({
       "OPENROUTER_API_KEYS",
       "OPENAI_COMPAT_API_KEY",
       "OPENAI_COMPAT_API_KEYS",
-      "CLAUDE_CODE_OAUTH_TOKEN"
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "CLAUDE_MEM_DECISION_MODEL_API_KEY"
     ];
   }
 });

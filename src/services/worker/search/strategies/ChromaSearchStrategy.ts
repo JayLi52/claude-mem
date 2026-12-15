@@ -20,6 +20,7 @@ import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
 import { buildProjectWhereFilter, projectReadKeysFor } from '../project-where-filter.js';
 import { scopeRowIdsFor } from '../scope-row-ids.js';
+import { rerankByImportance } from '../../decision/importance-ranking.js';
 
 export class ChromaSearchStrategy {
   constructor(
@@ -151,6 +152,12 @@ export class ChromaSearchStrategy {
         break;
       }
       candidateLimit = Math.min(candidateLimit * 2, maxCandidates);
+    }
+
+    if (options.orderBy === 'relevance') {
+      // Chroma distance order is the semantic score proxy; importance weighting
+      // reorders within the accumulated candidate window before paging.
+      results.observations = rerankByImportance(results.observations, (_row, index) => 1 / (1 + index * 0.1));
     }
 
     return {

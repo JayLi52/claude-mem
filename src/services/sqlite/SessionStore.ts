@@ -330,6 +330,7 @@ export class SessionStore {
     this.ensureSyncRevisionTextAffinity();
     this.initializeSyncHubLaunchBaseline();
     this.addObservationRecallStatsColumns();
+    this.addObservationImportanceScoreColumn();
     this.normalizeConceptTags();
     this.ensureSDKSessionsObservedColumns();
     this.ensureToolUsesTable();
@@ -2125,6 +2126,15 @@ export class SessionStore {
     logger.debug('DB', 'Ensured observation recall stats columns (v76; formerly local v50)');
   }
 
+  private addObservationImportanceScoreColumn(): void {
+    const columns = this.db.query('PRAGMA table_info(observations)').all() as TableColumnInfo[];
+    if (!columns.some(col => col.name === 'importance_score')) {
+      this.db.run('ALTER TABLE observations ADD COLUMN importance_score REAL');
+    }
+    this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(77, new Date().toISOString());
+    logger.debug('DB', 'Ensured observation importance_score column (v77)');
+  }
+
   // Identity of the OBSERVED IDE session (the model the user ran and its
   // billing posture), reported by the Stop hook. Distinct from
   // observations.generated_by_model, which is the observer model.
@@ -3656,6 +3666,25 @@ export class SessionStore {
         if (!Number.isFinite(recall.id) || recall.count <= 0) continue;
         const result = stmt.run(recall.count, recall.atEpoch, recall.source, recall.id);
         updated += result.changes;
+      }
+    });
+    tx();
+    return updated;
+  }
+
+  /**
+   * Store decision-model importance scores (1-5 scale). Device-local only:
+   * never touches synced_at/sync_rev, same contract as recordObservationRecalls.
+   */
+  updateImportanceScores(scores: Array<{ id: number; score: number }>): number {
+    if (scores.length === 0) return 0;
+
+    const stmt = this.db.prepare('UPDATE observations SET importance_score = ? WHERE id = ?');
+    let updated = 0;
+    const tx = this.db.transaction(() => {
+      for (const { id, score } of scores) {
+        if (!Number.isFinite(id) || !Number.isFinite(score)) continue;
+        updated += stmt.run(score, id).changes;
       }
     });
     tx();

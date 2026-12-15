@@ -102,6 +102,7 @@ export interface ClaudeMemEnv {
   OPENAI_COMPAT_API_KEYS?: string;
   /** Long-lived token from `claude setup-token`; injected only on the Claude OAuth path (buildIsolatedEnvWithFreshOAuth), ahead of the credential store. */
   CLAUDE_CODE_OAUTH_TOKEN?: string;
+  CLAUDE_MEM_DECISION_MODEL_API_KEY?: string;
 }
 
 /**
@@ -129,6 +130,7 @@ const CREDENTIAL_KEYS = [
   'OPENAI_COMPAT_API_KEY',
   'OPENAI_COMPAT_API_KEYS',
   'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_MEM_DECISION_MODEL_API_KEY',
 ] as const;
 
 // Node's stdlib .env parser (util.parseEnv, Node ≥20.12 / stable in 24):

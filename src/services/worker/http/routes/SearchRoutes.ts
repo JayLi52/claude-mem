@@ -57,6 +57,7 @@ import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
+import { gateRecallCandidates, recallGateEnabled } from '../../decision/recall-gate.js';
 
 const ONBOARDING_EXPLAINER_PATH: string = path.resolve(__dirname, '../skills', RUNTIME_SKILLS.howItWorks, 'onboarding-explainer.md');
 
@@ -660,6 +661,7 @@ export class SearchRoutes extends BaseRouteHandler {
     let projects = SearchRoutes.parseProjectsParam(req.body?.projects ?? req.query.projects);
     const limit = Math.min(Math.max(parseInt(String(req.body?.limit || req.query.limit || '5'), 10) || 5, 1), SEMANTIC_CONTEXT_MAX_LIMIT);
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
+    const gateOn = recallGateEnabled();
 
     if (!query || query.length < SEMANTIC_CONTEXT_MIN_QUERY_CHARS) {
       res.json({ context: '', count: 0 });
@@ -689,7 +691,9 @@ export class SearchRoutes extends BaseRouteHandler {
         type: 'observations',
         project,
         ...(projects.length > 0 ? { projects } : {}),
-        limit: String(limit),
+        // Over-fetch when the relevance gate may drop candidates, so the
+        // delivered slice can still reach the requested limit.
+        limit: String(gateOn ? Math.min(limit * 3, 20) : limit),
         format: 'json',
         // This route records its own 'semantic_inject' recall below — only the
         // top-N slice that is actually injected into the prompt counts.
@@ -711,6 +715,10 @@ export class SearchRoutes extends BaseRouteHandler {
       logger.debug('HTTP', 'Semantic injection: no semantic matches, nothing injected', { project, platformSource });
       res.json({ context: '', count: 0 });
       return;
+    }
+
+    if (gateOn) {
+      observations = await gateRecallCandidates(query, observations);
     }
 
     // Count only the delivered slice, not the search's candidate window.

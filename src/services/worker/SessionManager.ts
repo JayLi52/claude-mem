@@ -16,6 +16,7 @@ import { claudeStandInStillServes } from '../../shared/claude-fallback-readiness
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { shouldDropObservation } from './decision/prefilter.js';
 
 export const SESSION_END_WRAPUP_GRACE_MS = 5_000;
 
@@ -975,6 +976,14 @@ export class SessionManager {
         session.abortReason = PROVIDER_SWITCH_BOUNDARY_ABORT_REASON;
         session.abortController.abort();
         return;
+      }
+      // Decision-model prefilter: drop low-value tool events before they enter
+      // the observer conversation. Confirms the claim so the buffer drains;
+      // fail-open inside shouldDropObservation keeps every event on any error.
+      if (await shouldDropObservation(message)) {
+        session.claimedMessageIds.push(message._persistentId);
+        await this.confirmClaimedMessages(sessionDbId);
+        continue;
       }
       session.claimedMessageIds.push(message._persistentId);
       if (session.earliestPendingTimestamp === null) {
