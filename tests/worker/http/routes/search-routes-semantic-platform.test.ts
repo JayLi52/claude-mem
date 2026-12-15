@@ -72,6 +72,39 @@ function flushAsyncHandlers(): Promise<void> {
 
 const LONG_QUERY = 'Find relevant platform scoped semantic context memories for this project';
 
+describe('/api/context/semantic recall accounting', () => {
+  for (const format of ['index', 'narrative']) {
+    it(`counts only the injected slice for ${format} and opts out of search accounting`, async () => {
+      const record = mock(() => {});
+      const search = mock(async () => ({ observations: [1, 2, 3].map(id => ({
+        id, title: `Memory ${id}`, narrative: 'durable finding', created_at: '2026-06-01',
+      })) }));
+      const routes = new SearchRoutes({ search, getRecallTracker: () => ({ record }) } as any);
+      const handler = captureSemanticHandler(routes);
+      const response = makeResponse();
+      handler(makeRequest({ body: { q: LONG_QUERY, limit: 2, format } }), response.res);
+      await flushAsyncHandlers();
+      expect(search).toHaveBeenCalledWith(expect.objectContaining({ semanticOnly: true, recallSource: false }));
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith([1, 2], 'semantic_inject');
+      expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ count: 2 }));
+    });
+  }
+
+  it('does not record recall after a semantic failure', async () => {
+    const record = mock(() => {});
+    const routes = new SearchRoutes({
+      search: mock(async () => { throw new Error('offline'); }),
+      getRecallTracker: () => ({ record }),
+    } as any);
+    const response = makeResponse();
+    captureSemanticHandler(routes)(makeRequest({ body: { q: LONG_QUERY } }), response.res);
+    await flushAsyncHandlers();
+    expect(record).not.toHaveBeenCalled();
+    expect(response.json).toHaveBeenCalledWith({ context: '', count: 0 });
+  });
+});
+
 describe('/api/context/semantic platform scoping', () => {
   const cases: Array<[string, {
     body?: Record<string, unknown>;
@@ -128,4 +161,37 @@ describe('/api/context/semantic platform scoping', () => {
       expect(body.context).not.toContain('CLAUDE_CROSS_PLATFORM_OBS');
     });
   }
+});
+
+describe('/api/context/semantic format', () => {
+  const LONG_QUERY = 'Find relevant semantic context memories to inject for this prompt';
+  const observation = {
+    id: 4118,
+    title: 'Semantic injection renders narratives',
+    subtitle: 'Index format is opt-in',
+    narrative: 'NARRATIVE_BODY',
+    created_at: '2026-10-04T00:00:00.000Z',
+  };
+
+  async function render(body: Record<string, unknown>): Promise<string> {
+    const routes = new SearchRoutes({ search: mock(async () => ({ observations: [observation] })) } as any);
+    const handler = captureSemanticHandler(routes);
+    const response = makeResponse();
+    handler(makeRequest({ body: { q: LONG_QUERY, ...body } }), response.res);
+    await flushAsyncHandlers();
+    return ((response.json as any).mock.calls[0][0] as { context: string }).context;
+  }
+
+  it('renders full narratives when no format is given', async () => {
+    const context = await render({});
+    expect(context).toContain('### Semantic injection renders narratives (2026-10-04)');
+    expect(context).toContain('NARRATIVE_BODY');
+  });
+
+  it('renders id, title and subtitle with a get_observations pointer for format=index', async () => {
+    const context = await render({ format: 'index' });
+    expect(context).toContain('- #4118 Semantic injection renders narratives — Index format is opt-in (2026-10-04)');
+    expect(context).toContain('get_observations');
+    expect(context).not.toContain('NARRATIVE_BODY');
+  });
 });

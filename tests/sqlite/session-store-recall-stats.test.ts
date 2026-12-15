@@ -48,9 +48,28 @@ describe('SessionStore recall stats', () => {
       expect(names).toContain('last_recall_source');
     });
 
-    it('records schema version 50', () => {
-      const row = store.db.prepare('SELECT version FROM schema_versions WHERE version = 50').get();
-      expect(row).toBeTruthy();
+    it('records recall schema version 76 independently of upstream version 50', () => {
+      expect(store.db.prepare('SELECT version FROM schema_versions WHERE version = 76').get()).toBeTruthy();
+      expect(store.db.prepare('SELECT version FROM schema_versions WHERE version = 50').get()).toBeTruthy();
+    });
+
+    it('repairs upstream observed-session fields despite a legacy local v50 marker', () => {
+      store.db.run('ALTER TABLE sdk_sessions DROP COLUMN observed_model');
+      store.db.run('ALTER TABLE sdk_sessions DROP COLUMN observed_billing');
+      // The old local recall migration already wrote version 50.
+      expect(store.db.prepare('SELECT version FROM schema_versions WHERE version = 50').get()).toBeTruthy();
+      // @ts-expect-error — exercise the idempotent upstream migration.
+      store.ensureSDKSessionsObservedColumns();
+      const names = (store.db.query('PRAGMA table_info(sdk_sessions)').all() as Array<{ name: string }>).map(c => c.name);
+      expect(names).toContain('observed_model');
+      expect(names).toContain('observed_billing');
+    });
+
+    it('marks v76 even when all legacy recall columns already exist', () => {
+      store.db.run('DELETE FROM schema_versions WHERE version = 76');
+      // @ts-expect-error — exercise migration of an already customized database.
+      store.addObservationRecallStatsColumns();
+      expect(store.db.prepare('SELECT version FROM schema_versions WHERE version = 76').get()).toBeTruthy();
     });
 
     it('is idempotent across re-instantiation on the same database file', () => {
@@ -172,6 +191,35 @@ describe('RecallTracker', () => {
     const row = store.db.prepare('SELECT recall_count FROM observations WHERE id = ?').get(id) as { recall_count: number };
     return row.recall_count;
   }
+
+  it('survives an unavailable store and resumes after re-initialization', () => {
+    const id = insertObservation('lifecycle');
+    let current: SessionStore | null = store;
+    const reusable = new RecallTracker(() => current, 10);
+    try {
+      reusable.record([id], 'search');
+      reusable.flush();
+      expect(recallCount(id)).toBe(1);
+      current = null;
+      reusable.record([id], 'detail');
+      reusable.flush();
+      current = store;
+      reusable.flush();
+      expect(recallCount(id)).toBe(2);
+      reusable.record([id], 'semantic_inject');
+      reusable.flush();
+      expect(recallCount(id)).toBe(3);
+    } finally {
+      reusable.stop();
+    }
+  });
+
+  it('does not throw when the lazy store getter fails', () => {
+    const reusable = new RecallTracker(() => { throw new Error('closed'); }, 10);
+    reusable.record([1], 'search');
+    expect(() => reusable.flush()).not.toThrow();
+    expect(() => reusable.stop()).not.toThrow();
+  });
 
   it('coalesces a burst of records into one flush', async () => {
     const id = insertObservation('burst');

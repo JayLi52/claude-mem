@@ -71,8 +71,17 @@ export class RecallTracker {
 
   /** Flush accumulated counts to SQLite. Never throws. */
   flush(): void {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
     if (this.pending.size === 0) return;
-    const store = this.getStore();
+    let store: SessionStore | null;
+    try {
+      store = this.getStore();
+    } catch {
+      return; // A lifecycle transition must not break a read or shutdown.
+    }
     if (!store) return; // store not ready — keep pending for the next flush
     const recalls = Array.from(this.pending.entries()).map(([id, r]) => ({
       id,
